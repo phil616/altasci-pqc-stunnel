@@ -1,0 +1,234 @@
+name: Build and release
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      stunnel:
+        description: Override the stable stunnel version
+        type: string
+        required: false
+      openssl:
+        description: Override the stable OpenSSL 3.5 patch version
+        type: string
+        required: false
+      revision:
+        description: Positive release revision
+        type: string
+        default: '1'
+      publish:
+        description: Publish after all checks pass
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-release
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    runs-on: ubuntu-24.04
+    outputs:
+      proceed: ${{ steps.detect.outputs.proceed }}
+      publish: ${{ steps.detect.outputs.publish }}
+      tag: ${{ steps.detect.outputs.tag }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Detect stable versions and compare published releases
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STUNNEL_OVERRIDE: ${{ inputs.stunnel }}
+          OPENSSL_OVERRIDE: ${{ inputs.openssl }}
+          REVISION: ${{ inputs.revision || '1' }}
+          REQUEST_PUBLISH: ${{ inputs.publish }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          [[ $REVISION =~ ^[1-9][0-9]{0,5}$ ]]
+          versions=$(python3 scripts/sources.py discover --stunnel "$STUNNEL_OVERRIDE" --openssl "$OPENSSL_OVERRIDE")
+          mapfile -t version <<< "$versions"
+          [[ ${#version[@]} == 2 ]]
+          pair="v${version[0]}-openssl${version[1]}"
+          tag="$pair-r$REVISION"
+          publish=false
+          if [[ $GITHUB_EVENT_NAME == schedule || $REQUEST_PUBLISH == true ]]; then
+            [[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" ]]
+            publish=true
+            releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+            while IFS= read -r released; do
+              if [[ $released == "$tag" || ( $GITHUB_EVENT_NAME == schedule && $released == "$pair"-r* ) ]]; then
+                echo "Already published: $released"
+                echo 'proceed=false' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done <<< "$releases"
+          fi
+          mkdir -p "$RUNNER_TEMP/upstream/sources"
+          python3 scripts/sources.py resolve --stunnel "${version[0]}" --openssl "${version[1]}" \
+            --manifest "$RUNNER_TEMP/upstream/versions.json" --sources "$RUNNER_TEMP/upstream/sources"
+          printf 'proceed=true\npublish=%s\ntag=%s\n' "$publish" "$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.detect.outputs.proceed == 'true'
+        with:
+          name: upstream
+          path: ${{ runner.temp }}/upstream/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  build:
+    needs: detect
+    if: needs.detect.outputs.proceed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux-amd64, windows-amd64]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: upstream
+          path: ${{ runner.temp }}/upstream
+      - name: Install MinGW-w64
+        if: matrix.target == 'windows-amd64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64
+      - name: Build and verify static OpenSSL linkage
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          bash scripts/build.sh "$TARGET" "$RUNNER_TEMP/upstream/versions.json" \
+            "$RUNNER_TEMP/upstream/sources" "$RUNNER_TEMP/build"
+      - name: Verify Linux executable and TLS policy
+        if: matrix.target == 'linux-amd64'
+        run: |
+          python3 scripts/test_tls.py --stunnel "$RUNNER_TEMP/build/bin/stunnel" \
+            --openssl "$RUNNER_TEMP/build/bin/openssl" --manifest "$RUNNER_TEMP/upstream/versions.json" \
+            --logs "$RUNNER_TEMP/build/logs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: logs-${{ matrix.target }}
+          path: ${{ runner.temp }}/build/logs/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/build/bin/
+            ${{ runner.temp }}/build/licenses/
+            ${{ runner.temp }}/build/logs/linkage.txt
+            ${{ runner.temp }}/build/logs/tests.json
+            ${{ runner.temp }}/build/build.json
+          if-no-files-found: error
+
+  windows-tests:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: upstream
+          path: ${{ runner.temp }}/upstream
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-windows-amd64
+          path: ${{ runner.temp }}/build
+      - name: Verify Windows executable and TLS policy
+        run: |
+          python scripts/test_tls.py --stunnel "$env:RUNNER_TEMP/build/bin/stunnel.exe" `
+            --openssl "$env:RUNNER_TEMP/build/bin/openssl.exe" --manifest "$env:RUNNER_TEMP/upstream/versions.json" `
+            --logs "$env:RUNNER_TEMP/windows-tests"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: windows-tests
+          path: ${{ runner.temp }}/windows-tests/
+
+  package:
+    needs: [detect, build, windows-tests]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: upstream
+          path: ${{ runner.temp }}/upstream
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: build-*
+          path: ${{ runner.temp }}/inputs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-tests
+          path: ${{ runner.temp }}/inputs/build-windows-amd64/logs
+      - name: Assemble release packages, checksums, and provenance
+        env:
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: |
+          python3 scripts/package.py release "$GITHUB_WORKSPACE" "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/inputs" \
+            "$RUNNER_TEMP/packaging/assets" "$TAG" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-packages
+          path: ${{ runner.temp }}/packaging/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [detect, package]
+    if: needs.detect.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-packages
+          path: ${{ runner.temp }}/packaging
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: bash scripts/publish.sh "$RUNNER_TEMP/packaging/assets" "$RUNNER_TEMP/packaging/release-notes.md" "$TAG" "$GITHUB_SHA"
+
+  verify-downloads:
+    needs: [detect, publish]
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.detect.outputs.tag }}
+    steps:
+      - name: Verify public release downloads
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG"
+          for name in SHA256SUMS stunnel-pqc-linux-amd64.tar.gz stunnel-pqc-windows-amd64.zip \
+              stunnel-pqc-source.tar.gz build-manifest.json test-results.json sbom.spdx.json; do
+            curl --retry 4 --retry-all-errors --max-time 120 --fail --silent --show-error --location "$base/$name" --output "$name"
+          done
+          sha256sum --check --strict SHA256SUMS
+          tar -xzf stunnel-pqc-linux-amd64.tar.gz
+          stunnel-pqc-linux-amd64/stunnel -version

@@ -1,0 +1,18 @@
+{
+  "stunnel": {
+    "version": "5.82",
+    "tag": "stunnel-5.82",
+    "commit": "b611485e29e96e71404967fbaba1ecff15ff0c4c",
+    "url": "https://www.stunnel.org/downloads/archive/5.x/stunnel-5.82.tar.gz",
+    "sha256": "8e7438ccd6b3a2ab05182d0846e112a56a7f557ecdee40de07bf67820008bef7",
+    "signer": "AC915EA30645D9D3D4DAE4FEB1048932DD3AAAA3"
+  },
+  "openssl": {
+    "version": "3.5.10",
+    "tag": "openssl-3.5.10",
+    "commit": "938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+    "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+    "signer": "B146647E45A7B33947AB226B2A2C87D161692D40"
+  }
+}
