@@ -11,6 +11,11 @@ the stunnel copyright and attribution files and the relevant MinGW-w64 and GCC
 runtime notices on Windows. Toolchain package and source versions appear in
 the Windows build manifest.
 
+The standalone `openssl-linux-amd64` executable statically links OpenSSL and
+musl libc. Its notices are in `licenses/linux-amd64` in the source asset,
+including `OpenSSL-LICENSE.txt` and `musl.txt`. The Linux build manifest identifies
+the musl source package and version.
+
 The AltasCI build, tests, configuration examples and patch are distributed
 under GPL-3.0-or-later. The included `LICENSE` contains GPL version 3.
 

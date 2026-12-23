@@ -62,14 +62,29 @@ jobs:
             [[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" ]]
             publish=true
             releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-            while IFS= read -r released; do
-              if [[ $released == "$tag" || ( $GITHUB_EVENT_NAME == schedule && $released == "$pair"-r* ) ]]; then
-                echo "Already published: $released"
-                echo 'proceed=false' >> "$GITHUB_OUTPUT"
-                exit 0
+              --jq '.[] | select(.draft == false and .prerelease == false) |
+                [.tag_name, any(.assets[]; .name == "openssl-linux-amd64")] | @tsv')
+            revision=$REVISION
+            while IFS=$'\t' read -r released has_openssl; do
+              if [[ $GITHUB_EVENT_NAME == schedule ]]; then
+                [[ $released == "$pair"-r* ]] || continue
+                published_revision=${released#"$pair"-r}
+                [[ $published_revision =~ ^[1-9][0-9]{0,5}$ ]] || continue
+                if [[ $has_openssl != true ]]; then
+                  if ((published_revision >= revision)); then
+                    revision=$((published_revision + 1))
+                  fi
+                  continue
+                fi
+              else
+                [[ $released == "$tag" ]] || continue
               fi
+              echo "Already published: $released"
+              echo 'proceed=false' >> "$GITHUB_OUTPUT"
+              exit 0
             done <<< "$releases"
+            [[ $revision =~ ^[1-9][0-9]{0,5}$ ]]
+            tag="$pair-r$revision"
           fi
           mkdir -p "$RUNNER_TEMP/upstream/sources"
           python3 scripts/sources.py resolve --stunnel "${version[0]}" --openssl "${version[1]}" \
@@ -101,6 +116,11 @@ jobs:
         with:
           name: upstream
           path: ${{ runner.temp }}/upstream
+      - name: Install musl toolchain
+        if: matrix.target == 'linux-amd64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools linux-libc-dev
       - name: Install MinGW-w64
         if: matrix.target == 'windows-amd64'
         run: |
@@ -130,6 +150,7 @@ jobs:
             ${{ runner.temp }}/build/bin/
             ${{ runner.temp }}/build/licenses/
             ${{ runner.temp }}/build/logs/linkage.txt
+            ${{ runner.temp }}/build/logs/openssl-linkage.txt
             ${{ runner.temp }}/build/logs/tests.json
             ${{ runner.temp }}/build/build.json
           if-no-files-found: error
@@ -219,6 +240,9 @@ jobs:
     env:
       TAG: ${{ needs.detect.outputs.tag }}
     steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
       - name: Verify public release downloads
         run: |
           set -euo pipefail
@@ -226,9 +250,14 @@ jobs:
           cd "$RUNNER_TEMP/release"
           base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG"
           for name in SHA256SUMS stunnel-pqc-linux-amd64.tar.gz stunnel-pqc-windows-amd64.zip \
-              stunnel-pqc-source.tar.gz build-manifest.json test-results.json sbom.spdx.json; do
+              openssl-linux-amd64 stunnel-pqc-source.tar.gz build-manifest.json test-results.json sbom.spdx.json; do
             curl --retry 4 --retry-all-errors --max-time 120 --fail --silent --show-error --location "$base/$name" --output "$name"
           done
           sha256sum --check --strict SHA256SUMS
           tar -xzf stunnel-pqc-linux-amd64.tar.gz
           stunnel-pqc-linux-amd64/stunnel -version
+          bash "$GITHUB_WORKSPACE/scripts/check-linkage.sh" linux-amd64-static openssl-linux-amd64
+          install -Dm755 openssl-linux-amd64 standalone/openssl
+          sudo env -i /usr/sbin/chroot "$PWD/standalone" /openssl version
+          printf 'abc' | sudo env -i /usr/sbin/chroot "$PWD/standalone" /openssl dgst -sha256 \
+            | grep -F 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'

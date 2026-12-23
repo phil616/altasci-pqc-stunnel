@@ -6,6 +6,19 @@ target=${1:?Missing target}
 binary=${2:?Missing binary}
 
 case "$target" in
+  linux-amd64-static)
+    header=$(readelf -hW "$binary")
+    segments=$(readelf -lW "$binary")
+    direct=$(readelf -dW "$binary")
+    printf '%s\n%s\n%s\n' "$header" "$segments" "$direct"
+    grep -q 'Class:.*ELF64' <<< "$header"
+    grep -q 'Machine:.*Advanced Micro Devices X86-64' <<< "$header"
+    grep -Eq 'Type:.*(EXEC|DYN)' <<< "$header"
+    if grep -Eq '^[[:space:]]*INTERP[[:space:]]|\(NEEDED\)' <<< "$segments$direct"; then
+      echo "Unexpected dynamic loader or shared library dependency" >&2
+      exit 1
+    fi
+    ;;
   linux-amd64)
     header=$(readelf -h "$binary")
     grep -q 'Advanced Micro Devices X86-64' <<< "$header"

@@ -218,7 +218,8 @@ class Suite:
         else:
             check(status != 0 and BANNER.decode().strip() not in output
                   and REPLY.decode().strip() not in output, f"{name}: endpoint accepted test traffic")
-            expect(output, r"alert|(?:read|write):errno=1005[34]")
+            # A rejected peer can report an alert or a socket error if the server resets the connection.
+            expect(output, r"alert|(?:read|write):errno=(?:32|104|1005[34])\b")
         return output
 
     def verify_negatives(self, port, server_log):
@@ -340,10 +341,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="altasci-pki-") as temp:
         suite = Suite(args, Path(temp))
         suite.exercise()
-        with args.stunnel.open("rb") as executable:
-            digest = hashlib.file_digest(executable, "sha256").hexdigest()
-        report.write_text(json.dumps({"result": "passed", "stunnel_sha256": digest,
-                                      "checks": suite.results}, indent=2) + "\n")
+        result = {"result": "passed", "checks": suite.results}
+        for name in ("stunnel", "openssl"):
+            with getattr(args, name).open("rb") as executable:
+                result[f"{name}_sha256"] = hashlib.file_digest(executable, "sha256").hexdigest()
+        report.write_text(json.dumps(result, indent=2) + "\n")
 
 
 if __name__ == "__main__":

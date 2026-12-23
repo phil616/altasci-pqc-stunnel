@@ -35,6 +35,15 @@ OpenSSL 3.5 提供 TLS 1.3 纯 PQC 组 `MLKEM512`、`MLKEM768`、
 
 ## 安装与双向 TLS
 
+在 Linux x86-64 上，可从 Release 单独下载 `openssl-linux-amd64` 和 `SHA256SUMS`。
+OpenSSL、musl libc 和默认 provider 都内置于这个 ELF，运行无需动态库或配套文件。
+需要证书、信任库或配置的命令仍可接收相应文件作为输入。
+
+```sh
+grep '  openssl-linux-amd64$' SHA256SUMS | sha256sum -c - &&
+  chmod +x openssl-linux-amd64 && ./openssl-linux-amd64 version
+```
+
 从 Release 下载相应平台的发行包及 `SHA256SUMS`，先校验摘要，再解包。
 
 ```sh
@@ -83,8 +92,9 @@ openssl s_client -connect 127.0.0.1:8443 -servername server.pqc.example \
 ## 构建、测试与静态链接检查
 
 构建机使用 Linux amd64，安装 GCC、binutils、GNU make、Perl、Python 3.11+、
-GnuPG、Git 和 patch。Windows 交叉构建还需要 MinGW-w64 x86-64 Win32
-编译器及开发库。Ubuntu 24.04 可安装 `build-essential`、
+GnuPG、Git 和 patch。独立 Linux CLI 还需要 `musl-tools` 和 `linux-libc-dev`。
+Windows 交叉构建还需要 MinGW-w64 x86-64 Win32 编译器及开发库。
+Ubuntu 24.04 可安装 `build-essential`、
 `gcc-mingw-w64-x86-64-win32` 和 `binutils-mingw-w64-x86-64`。
 
 ```sh
@@ -102,12 +112,15 @@ Windows 使用构建得到的两个 `.exe` 和同一版本清单原生运行测�
 在 Linux 用 `readelf -d stunnel` 及 `ldd stunnel` 查看直接和间接依赖。
 在 Windows 构建机用 `x86_64-w64-mingw32-objdump -p stunnel.exe` 查看
 DLL 导入表。也可运行 `scripts/check-linkage.sh`。发行包内附检查报告
-和带有被测程序 SHA-256 的测试结果。
+和记录两个被测程序 SHA-256 的测试结果。Linux 发行包还附带
+`openssl-linkage.txt`，记录独立 ELF 的解释器和共享库依赖检查。
 
 ## 自动更新与发行
 
 默认分支上的 **Build and release** 每六小时检查一次官网稳定版 stunnel
-和 OpenSSL 3.5 LTS 最新稳定补丁，已发行的版本组合会跳过构建。
+和 OpenSSL 3.5 LTS 最新稳定补丁，包含正式发布的安全修复。任一上游版本
+更新都会触发构建。已有独立 OpenSSL 附件的版本组合会跳过构建。对于缺少
+该附件的已发行组合，定时任务会发布下一个修订号。
 上游归档使用官方 SHA-256 和固定主密钥指纹对应的 OpenPGP 签名校验。
 构建任务共享源码工件，并在解包前重新校验。
 

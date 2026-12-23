@@ -15,6 +15,7 @@ from sources import PROJECTS, sha256
 
 
 TARGETS = {"linux-amd64": ("stunnel", "tar.gz"), "windows-amd64": ("stunnel.exe", "zip")}
+OPENSSL_ASSET = "openssl-linux-amd64"
 REPO = "https://github.com/phil616/altasci-pqc-stunnel"
 
 
@@ -22,8 +23,13 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
+def binary_metadata(path):
+    return {"name": path.name, "bytes": path.stat().st_size, "sha256": sha256(path)}
+
+
 def metadata(target, manifest, work, repo):
     executable = work / "bin" / TARGETS[target][0]
+    openssl = executable.with_name("openssl" + executable.suffix)
     head = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "HEAD"],
                           capture_output=True, text=True)
     commit = head.stdout.strip() if head.returncode == 0 else None
@@ -34,8 +40,8 @@ def metadata(target, manifest, work, repo):
         "project_worktree_dirty": dirty,
         "upstream": json.loads(manifest.read_text()),
         "patches": {patch.name: sha256(patch) for patch in sorted((repo / "patches").glob("*.patch"))},
-        "binary": {"name": executable.name, "bytes": executable.stat().st_size,
-                   "sha256": sha256(executable)},
+        "binary": binary_metadata(executable),
+        "openssl_binary": binary_metadata(openssl),
         "toolchain": (work / "logs/toolchain.txt").read_text().splitlines(),
     })
 
@@ -80,6 +86,37 @@ def sbom(tag, builds):
             subject = "SPDXRef-DOCUMENT" if kind == "DESCRIBES" else identifier
             relationships.append({"spdxElementId": subject, "relationshipType": kind,
                                   "relatedSpdxElement": related})
+        if target == "linux-amd64":
+            packages.extend([
+                {
+                    "SPDXID": "SPDXRef-openssl-cli",
+                    "name": "OpenSSL CLI (linux-amd64)",
+                    "versionInfo": build["upstream"]["openssl"]["version"],
+                    "downloadLocation": f"{REPO}/releases/download/{tag}/{OPENSSL_ASSET}",
+                    "checksums": [{"algorithm": "SHA256", "checksumValue": build["openssl_binary"]["sha256"]}],
+                    "licenseDeclared": "Apache-2.0",
+                    "licenseConcluded": "NOASSERTION",
+                    "copyrightText": "NOASSERTION",
+                    "filesAnalyzed": False,
+                },
+                {
+                    "SPDXID": "SPDXRef-musl",
+                    "name": "musl libc",
+                    "downloadLocation": "NOASSERTION",
+                    "licenseDeclared": "MIT",
+                    "licenseConcluded": "NOASSERTION",
+                    "copyrightText": "NOASSERTION",
+                    "filesAnalyzed": False,
+                    "sourceInfo": "See the musl source package version in build-manifest.json and the bundled notices.",
+                },
+            ])
+            for subject, kind, related in (
+                ("SPDXRef-DOCUMENT", "DESCRIBES", "SPDXRef-openssl-cli"),
+                ("SPDXRef-openssl-cli", "GENERATED_FROM", "SPDXRef-openssl"),
+                ("SPDXRef-openssl-cli", "STATIC_LINK", "SPDXRef-musl"),
+            ):
+                relationships.append({"spdxElementId": subject, "relationshipType": kind,
+                                      "relatedSpdxElement": related})
         if target == "windows-amd64":
             packages.append({
                 "SPDXID": "SPDXRef-mingw-runtime",
@@ -113,6 +150,7 @@ def platform_package(repo, assets, artifacts, target):
     shutil.copy2(artifacts / "bin" / executable, root)
     if target == "linux-amd64":
         (root / executable).chmod(0o755)
+        shutil.copy2(artifacts / "logs/openssl-linkage.txt", root)
     for name in ("README.md", "README.zh-CN.md", "NOTICE.md", "LICENSE"):
         shutil.copy2(repo / name, root)
     shutil.copytree(repo / "configs", root / "configs")
@@ -142,6 +180,9 @@ def release(repo, shared, inputs, output, tag, run_url, commit):
         f"stunnel **{resolved['stunnel']['version']}** with statically linked "
         f"OpenSSL **{resolved['openssl']['version']}**.",
         "",
+        f"Download `{OPENSSL_ASSET}` for the standalone, fully static OpenSSL CLI on Linux x86-64. "
+        f"Run `chmod +x {OPENSSL_ASSET}` after downloading. OpenSSL and musl notices are in the source asset.",
+        "",
         "Native Linux and Windows tests cover TLS 1.3, MLKEM1024, ML-DSA-87, "
         "TLS_AES_256_GCM_SHA384, mutual authentication, application traffic, and rejection policy.",
         "",
@@ -151,14 +192,20 @@ def release(repo, shared, inputs, output, tag, run_url, commit):
     for target, (executable, _) in TARGETS.items():
         artifacts = inputs / f"build-{target}"
         binary = artifacts / "bin" / executable
+        openssl = binary.with_name("openssl" + binary.suffix)
         build = json.loads((artifacts / "build.json").read_text())
         result = json.loads((artifacts / "logs/tests.json").read_text())
         if (build["target"] != target or build["project_commit"] != commit or build["project_worktree_dirty"]
                 or build["upstream"] != resolved or build["patches"] != patches
-                or build["binary"]["sha256"] != sha256(binary)
-                or build["binary"]["bytes"] != binary.stat().st_size or result["result"] != "passed"
-                or result["stunnel_sha256"] != build["binary"]["sha256"]):
+                or build["binary"] != binary_metadata(binary) or result["result"] != "passed"
+                or build["openssl_binary"] != binary_metadata(openssl)
+                or result["stunnel_sha256"] != build["binary"]["sha256"]
+                or result["openssl_sha256"] != build["openssl_binary"]["sha256"]):
             raise ValueError(f"Mismatched build or test provenance for {target}")
+        if target == "linux-amd64":
+            asset = output / OPENSSL_ASSET
+            shutil.copy2(openssl, asset)
+            asset.chmod(0o755)
         builds.append(build)
         tests[target] = result
         filename = platform_package(repo, output, artifacts, target)

@@ -34,6 +34,19 @@ stunnel_src=$work/${tags[0]}
 openssl_src=$work/${tags[1]}
 patch --batch --forward --fuzz=0 -d "$stunnel_src" -p1 < "$repo/patches/0001-require-mldsa87-chain.patch"
 
+if [[ $target == linux-amd64 ]]; then
+  # Build the standalone CLI against musl before configuring the source tree for stunnel.
+  mkdir -p "$work/openssl-cli/kernel-headers"
+  cd "$work/openssl-cli"
+  # Expose the Linux UAPI without adding the host glibc headers to musl's search path.
+  ln -s /usr/include/linux /usr/include/asm-generic "/usr/include/$(gcc -print-multiarch)/asm" kernel-headers/
+  CC=musl-gcc perl "$openssl_src/Configure" linux-x86_64 no-shared no-module no-dso no-engine \
+    --prefix=/usr --openssldir=/etc/ssl -I"$PWD/kernel-headers" -static
+  make -j"$jobs" build_sw
+  cp apps/openssl "$work/bin/openssl"
+  cp /usr/share/doc/musl/copyright "$work/licenses/musl.txt"
+fi
+
 cd "$openssl_src"
 configure=("$openssl_target" no-shared --prefix="$prefix" --libdir=lib)
 if [[ -n $cross ]]; then
@@ -42,7 +55,9 @@ fi
 perl ./Configure "${configure[@]}"
 make -j"$jobs" build_sw
 make install_dev
-cp "apps/openssl$extension" "$work/bin/openssl$extension"
+if [[ -n $cross ]]; then
+  cp "apps/openssl$extension" "$work/bin/openssl$extension"
+fi
 test -f "$prefix/lib/libssl.a" && test -f "$prefix/lib/libcrypto.a"
 
 cd "$stunnel_src"
@@ -62,7 +77,11 @@ fi
 
 "${cross}strip" --strip-debug "$work/bin/stunnel$extension" "$work/bin/openssl$extension"
 "$repo/scripts/check-linkage.sh" "$target" "$work/bin/stunnel$extension" | tee "$work/logs/linkage.txt"
-"$repo/scripts/check-linkage.sh" "$target" "$work/bin/openssl$extension" > "$work/logs/openssl-linkage.txt"
+openssl_linkage_target=$target
+if [[ $target == linux-amd64 ]]; then
+  openssl_linkage_target=linux-amd64-static
+fi
+"$repo/scripts/check-linkage.sh" "$openssl_linkage_target" "$work/bin/openssl$extension" > "$work/logs/openssl-linkage.txt"
 
 cp COPYING.md "$work/licenses/stunnel-COPYING.md"
 cp COPYRIGHT.md "$work/licenses/stunnel-COPYRIGHT.md"
@@ -87,6 +106,9 @@ fi
   if [[ -n $cross ]]; then
     dpkg-query -W -f='${binary:Package} ${Version} (source: ${source:Package} ${source:Version})\n' \
       gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-x86-64-win32-runtime mingw-w64-x86-64-dev mingw-w64-common
+  else
+    dpkg-query -W -f='${binary:Package} ${Version} (source: ${source:Package} ${source:Version})\n' \
+      musl musl-dev musl-tools linux-libc-dev
   fi
 } > "$work/logs/toolchain.txt"
 python3 "$repo/scripts/package.py" metadata "$target" "$manifest" "$work" "$repo"

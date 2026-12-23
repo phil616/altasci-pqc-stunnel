@@ -41,6 +41,16 @@ CNSA 2.0 and FIPS 140-3 certification are outside this project's scope.
 
 ## Install and connect
 
+For the standalone OpenSSL CLI on Linux x86-64, download `openssl-linux-amd64`
+and `SHA256SUMS` from the release. The CLI is a single ELF executable with
+musl and OpenSSL statically linked. The default provider is built in. Commands
+that use certificates, trust stores, or configuration can take those as inputs.
+
+```sh
+grep '  openssl-linux-amd64$' SHA256SUMS | sha256sum -c - &&
+  chmod +x openssl-linux-amd64 && ./openssl-linux-amd64 version
+```
+
 Download your platform archive and `SHA256SUMS` from the release. Validate the
 individual archive digest before extraction.
 
@@ -96,8 +106,9 @@ openssl s_client -connect 127.0.0.1:8443 -servername server.pqc.example \
 ## Rebuild and test
 
 A Linux amd64 builder needs GCC, binutils, GNU make, Perl, Python 3.11+, GnuPG,
-Git, patch and standard build utilities. The Windows cross-build additionally
-needs the MinGW-w64 x86-64 Win32 compiler, development files and binutils.
+Git, patch and standard build utilities. The standalone Linux CLI needs the
+`musl-tools` and `linux-libc-dev` packages. The Windows cross-build needs the
+MinGW-w64 x86-64 Win32 compiler, development files and binutils.
 Ubuntu 24.04 packages include `build-essential`, `gcc-mingw-w64-x86-64-win32`
 and `binutils-mingw-w64-x86-64`.
 
@@ -119,14 +130,18 @@ Inspect direct and transitive dependencies with `readelf -d stunnel` and
 `ldd stunnel`. For Windows run
 `x86_64-w64-mingw32-objdump -p stunnel.exe` and inspect the DLL import table.
 `scripts/check-linkage.sh` performs these checks and writes their output to the
-packaged linkage report. The packaged TLS test results identify the exact
-binary by SHA-256.
+packaged linkage report. The Linux package includes `openssl-linkage.txt`,
+which records the check for an ELF interpreter and shared library dependencies.
+The packaged TLS test results give the SHA-256 of both executables used by the suite.
 
 ## Updates and releases
 
 On the default branch, **Build and release** checks upstream every six hours.
 It reads the stunnel official stable downloads and OpenSSL's official 3.5 LTS
-stable entry. An already published version pair skips the build. New sources
+stable entry, including patch releases with security fixes. A new version of
+either upstream triggers a release build. A published version pair with the
+standalone OpenSSL asset skips the build. For a pair published before that
+asset was added, the scheduled workflow publishes the next revision. New sources
 are SHA-256 checked and signature verified against pinned primary key
 fingerprints. The verified source artifact is shared between jobs, and each
 build rechecks the signatures and hashes before extraction.
